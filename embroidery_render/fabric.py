@@ -27,6 +27,8 @@ class Fabric:
 
 # Longer names must be tried first so 米白 wins over 白, 藏青 over 青.
 _COLORS: list[tuple[str, tuple[int, int, int]]] = [
+    ("tcx 12-0304", (238, 233, 214)),
+    ("12-0304", (238, 233, 214)),
     ("象牙白", (246, 240, 228)),
     ("米白", (243, 230, 208)),
     ("米杏", (236, 214, 186)),
@@ -93,6 +95,15 @@ _COLORS: list[tuple[str, tuple[int, int, int]]] = [
 _PRESETS: dict[str, dict[str, float | str]] = {
     "cotton": {"yarn_mm": 0.16, "irregularity": 0.08, "fuzz": 0.05, "sheen": 0.07, "roughness": 0.72, "weave": "plain"},
     "silk": {"yarn_mm": 0.08, "irregularity": 0.03, "fuzz": 0.0, "sheen": 0.46, "roughness": 0.22, "weave": "satin"},
+    # Viscose softens linen: less slub than pure flax, still a plain cloth.
+    "viscose_linen": {
+        "yarn_mm": 0.4,
+        "irregularity": 0.24,
+        "fuzz": 0.04,
+        "sheen": 0.05,
+        "roughness": 0.78,
+        "weave": "plain",
+    },
     "linen": {"yarn_mm": 0.28, "irregularity": 0.48, "fuzz": 0.06, "sheen": 0.05, "roughness": 0.8, "weave": "plain"},
     "wool": {"yarn_mm": 0.42, "irregularity": 0.22, "fuzz": 0.62, "sheen": 0.04, "roughness": 0.86, "weave": "knit"},
     "polyester": {"yarn_mm": 0.12, "irregularity": 0.04, "fuzz": 0.0, "sheen": 0.24, "roughness": 0.4, "weave": "plain"},
@@ -196,6 +207,11 @@ def _fabric_from_text(text: str) -> Fabric:
         recognized = True
         fabric.irregularity = min(1.0, fabric.irregularity + 0.25 * amount)
 
+    if _apply_density(fabric, text):
+        recognized = True
+    if _apply_yarn_counts(fabric, text):
+        recognized = True
+
     colors = _iter_colors(text)
     if colors:
         recognized = True
@@ -223,6 +239,11 @@ def _match_material(lowered: str, text: str) -> str | None:
         ("denim", ("牛仔",), ("denim",)),
         ("leather", ("皮革", "真皮", "皮面"), ("leather",)),
         ("silk", ("真丝", "丝绸", "桑蚕丝"), ("silk",)),
+        (
+            "viscose_linen",
+            ("黏胶亚麻", "粘胶亚麻", "黏胶麻", "粘胶麻"),
+            ("viscose linen", "viscose-linen", "rayon linen", "rayon-linen"),
+        ),
         ("linen", ("亚麻", "苎麻"), ("linen", "flax")),
         ("wool", ("羊毛", "毛呢", "羊绒"), ("wool", "cashmere")),
         ("polyester", ("涤纶", "聚酯"), ("polyester",)),
@@ -237,6 +258,36 @@ def _match_material(lowered: str, text: str) -> str | None:
     return None
 
 
+def _apply_density(fabric: Fabric, text: str) -> bool:
+    """Warp×weft ends per inch, for example 68*56 or 68×56."""
+    match = re.search(r"(\d{2,3})\s*[xX×\*]\s*(\d{2,3})\s*(?:/?|\s|$)", text)
+    if not match:
+        return False
+    warp = int(match.group(1))
+    weft = int(match.group(2))
+    if warp < 20 or weft < 20 or warp > 200 or weft > 200:
+        return False
+    # Cell size is the mean yarn pitch in millimetres.
+    fabric.yarn_mm = 0.5 * (25.4 / warp + 25.4 / weft)
+    return True
+
+
+def _apply_yarn_counts(fabric: Fabric, text: str) -> bool:
+    """English cotton counts, for example 21s*12S. Coarser weft adds slub."""
+    match = re.search(r"(\d{1,3})\s*[sS]\s*[xX×\*]\s*(\d{1,3})\s*[sS]", text)
+    if not match:
+        return False
+    warp = max(1, int(match.group(1)))
+    weft = max(1, int(match.group(2)))
+    # Unequal ends make the cloth look more linen-like.
+    ratio = max(warp, weft) / min(warp, weft)
+    fabric.irregularity = min(1.0, max(fabric.irregularity, 0.12 + 0.08 * (ratio - 1.0)))
+    # Finer average count slightly tightens the yarn body inside the pitch.
+    mean = 0.5 * (warp + weft)
+    fabric.yarn_mm = max(0.12, fabric.yarn_mm * (18.0 / mean) ** 0.25)
+    return True
+
+
 def _match_weave(lowered: str, text: str, material: str) -> str | None:
     weave = None
     if any(word in text for word in ("斜纹",)) or "twill" in lowered:
@@ -247,7 +298,7 @@ def _match_weave(lowered: str, text: str, material: str) -> str | None:
         weave = "satin"
     if any(word in text for word in ("针织", "罗纹")) or any(word in lowered for word in ("knit", "jersey", "rib")):
         weave = "knit"
-    if any(word in text for word in ("平纹", "府绸")) or any(word in lowered for word in ("plain", "poplin")):
+    if any(word in text for word in ("平纹", "平布", "府绸")) or any(word in lowered for word in ("plain", "poplin")):
         weave = "plain"
     if any(word in text for word in ("帆布", "牛津")) or any(word in lowered for word in ("canvas", "oxford")):
         weave = "basket"

@@ -31,6 +31,7 @@ DEFAULT_THREADS: tuple[tuple[int, int, int], ...] = (
 _MATERIAL = {
     "cotton": "棉",
     "silk": "真丝",
+    "viscose_linen": "黏胶亚麻",
     "linen": "亚麻",
     "wool": "羊毛",
     "polyester": "涤纶",

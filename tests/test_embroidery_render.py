@@ -200,6 +200,17 @@ class FabricTests(unittest.TestCase):
         cotton, _ = parse_fabric("棉布")
         self.assertTrue(any("米白" in note for note in cotton.notes))
 
+    def test_viscose_linen_density_and_tcx(self):
+        fabric, _ = parse_fabric("TCX 12-0304 黏胶亚麻 平布 密度 68*56/ 21s*12S")
+        self.assertEqual(fabric.material, "viscose_linen")
+        self.assertEqual(fabric.weave, "plain")
+        self.assertEqual(fabric.color, (238, 233, 214))
+        self.assertEqual(fabric.color_name, "tcx 12-0304")
+        # 68×56 ends/inch → about 0.41 mm mean pitch, nudged by yarn counts.
+        self.assertGreater(fabric.yarn_mm, 0.3)
+        self.assertLess(fabric.yarn_mm, 0.5)
+        self.assertGreater(fabric.irregularity, 0.15)
+
 
 class RenderTests(unittest.TestCase):
     def test_red_stitch_on_white_is_redder_than_cloth(self):
