@@ -121,6 +121,33 @@ class FormatTests(unittest.TestCase):
         segments = _segments(loaded)
         self.assertEqual(segments, [(0.0, 0.0, 40.0, 0.0, 0), (40.0, 0.0, 55.0, 0.0, 1)])
 
+    def test_negative_color_change_move_is_drawn(self):
+        # Both sign bits turn 0x88 into 0xE8, and 0x8A (needle 2) into 0xEA.
+        # Magnitudes are Y then X: 12 and 30, then 4 and 7.
+        body = bytes((
+            0xE8, 12, 30,
+            0xEA, 4, 7,
+            0xF8, 0, 0,
+        ))
+        loaded = _read_dsb_body(body)
+        color, needle, end = loaded.commands
+        self.assertEqual((color.kind, color.dx, color.dy, color.sew), (Kind.COLOR, -30, -12, True))
+        self.assertEqual(
+            (needle.kind, needle.needle, needle.dx, needle.dy, needle.sew),
+            (Kind.NEEDLE, 2, -7, -4, True),
+        )
+        self.assertEqual(end.kind, Kind.END)
+        from embroidery_render.dsb import _classify
+
+        self.assertFalse(_classify(0xE8, 0, 0).sew)
+        high = _classify(0xF0, -5, -6)
+        self.assertEqual((high.kind, high.needle, high.sew), (Kind.NEEDLE, 8, True))
+        segments = _segments(loaded)
+        self.assertEqual(
+            segments,
+            [(0.0, 0.0, -30.0, -12.0, 0), (-30.0, -12.0, -37.0, -16.0, 1)],
+        )
+
     def test_bounds_include_the_start_of_a_stitch(self):
         pattern = Pattern(
             commands=[
