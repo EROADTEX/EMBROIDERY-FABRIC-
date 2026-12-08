@@ -142,7 +142,7 @@ def _segments(pattern: Pattern) -> list[tuple[float, float, float, float, int]]:
     for command in pattern.commands:
         nx = x + command.dx
         ny = y + command.dy
-        if command.kind is Kind.STITCH and (command.dx or command.dy):
+        if (command.kind is Kind.STITCH or command.sew) and (command.dx or command.dy):
             sewn.append((x, y, nx, ny, color))
         if command.kind in (Kind.COLOR, Kind.STOP):
             color += 1

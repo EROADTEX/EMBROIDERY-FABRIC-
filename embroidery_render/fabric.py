@@ -211,6 +211,8 @@ def _fabric_from_text(text: str) -> Fabric:
 
     if not recognized:
         fabric.notes.append("没有认出明确的颜色或材质，按米白色棉平纹处理。")
+    elif not colors and fabric.material == "leather":
+        fabric.notes.append("没有写颜色，按棕色皮革处理。")
     elif not colors and fabric.material != "denim":
         fabric.notes.append("没有写颜色，按米白处理。")
     return fabric

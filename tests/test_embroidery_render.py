@@ -10,7 +10,7 @@ from embroidery_render.dsb import read_dsb
 from embroidery_render.dst import build_header, decode_record, encode_record, read_dst, write_dst
 from embroidery_render.fabric import parse_fabric
 from embroidery_render.pattern import Command, Kind, Pattern
-from embroidery_render.render import render_pattern
+from embroidery_render.render import _frame, _segments, render_pattern
 
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -78,6 +78,62 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(stitched[1], 6)
         self.assertEqual(stitched[2], 4)
 
+    def test_high_needles_do_not_end_the_file(self):
+        # 0xF0 and 0xF7 are needles 8 and 15. Both have bit 0x10, which is also
+        # the end flag, so they must not stop the reader.
+        body = bytes((
+            0x80, 0, 10,
+            0xF0, 0, 0,
+            0x80, 0, 10,
+            0xF7, 0, 0,
+            0x80, 0, 5,
+            0xF8, 0, 0,
+        ))
+        loaded = _read_dsb_body(body)
+        self.assertEqual(
+            [(c.kind, c.needle) for c in loaded.commands],
+            [
+                (Kind.STITCH, None),
+                (Kind.NEEDLE, 8),
+                (Kind.STITCH, None),
+                (Kind.NEEDLE, 15),
+                (Kind.STITCH, None),
+                (Kind.END, None),
+            ],
+        )
+        self.assertEqual([c.dx for c in loaded.commands if c.kind is Kind.STITCH], [10, 10, 5])
+
+    def test_chinese_color_change_move_is_drawn(self):
+        # 0x88 is a Chinese color change. 0x8A is needle 2. Both carry a sewn move.
+        body = bytes((
+            0x88, 0, 40,
+            0x8A, 0, 15,
+            0xF8, 0, 0,
+        ))
+        loaded = _read_dsb_body(body)
+        color, needle, end = loaded.commands
+        self.assertEqual(color.kind, Kind.COLOR)
+        self.assertTrue(color.sew)
+        self.assertEqual((color.dx, color.dy), (40, 0))
+        self.assertEqual((needle.kind, needle.needle, needle.sew), (Kind.NEEDLE, 2, True))
+        self.assertEqual(end.kind, Kind.END)
+        self.assertFalse(loaded.warnings)
+        segments = _segments(loaded)
+        self.assertEqual(segments, [(0.0, 0.0, 40.0, 0.0, 0), (40.0, 0.0, 55.0, 0.0, 1)])
+
+    def test_bounds_include_the_start_of_a_stitch(self):
+        pattern = Pattern(
+            commands=[
+                Command(Kind.JUMP, 0, 500),
+                Command(Kind.STITCH, -80, -500),
+                Command(Kind.END),
+            ]
+        )
+        self.assertEqual(pattern.stitch_bounds(), (-80, 0, 0, 500))
+        origin_x, origin_y, _scale, _width, _height = _frame(pattern, 400)
+        self.assertLessEqual(origin_x, -8.0)
+        self.assertGreaterEqual(origin_y, 50.0)
+
 
 class FabricTests(unittest.TestCase):
     def test_chinese_twill(self):
@@ -107,6 +163,15 @@ class FabricTests(unittest.TestCase):
         self.assertEqual(fabric.material, "cotton")
         self.assertEqual(fabric.weave, "twill")
         self.assertEqual(fabric.color_name, "navy")
+
+    def test_leather_without_color_is_not_called_ivory(self):
+        leather, _ = parse_fabric("皮革")
+        self.assertEqual(leather.material, "leather")
+        self.assertEqual(leather.color_name, "棕")
+        self.assertTrue(any("棕" in note for note in leather.notes))
+        self.assertFalse(any("米白" in note for note in leather.notes))
+        cotton, _ = parse_fabric("棉布")
+        self.assertTrue(any("米白" in note for note in cotton.notes))
 
 
 class RenderTests(unittest.TestCase):
@@ -157,6 +222,15 @@ class RenderTests(unittest.TestCase):
         self.assertGreater(info.stitches, 400)
         self.assertGreater(float(image.std()), 8.0)
         self.assertTrue(path.endswith(".png"))
+
+
+def _read_dsb_body(body: bytes) -> Pattern:
+    header = build_header(Pattern(name="NEEDLE", commands=[Command(Kind.END)]))
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "needles.dsb")
+        with open(path, "wb") as handle:
+            handle.write(header + body)
+        return read_dsb(path)
 
 
 def _names(threads):

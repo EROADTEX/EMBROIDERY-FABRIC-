@@ -26,6 +26,8 @@ class Command:
     dx: int = 0
     dy: int = 0
     needle: int | None = None
+    # True when this command's move is sewn and a color or needle change follows it.
+    sew: bool = False
 
 
 @dataclass
@@ -37,27 +39,35 @@ class Pattern:
     warnings: list[str] = field(default_factory=list)
 
     def stitch_bounds(self) -> tuple[int, int, int, int] | None:
-        """Bounding box of needle-down endpoints, or None if nothing is sewn."""
+        """Bounding box of every sewn segment, including the start after a jump."""
         x = y = 0
         found = False
         minx = miny = maxx = maxy = 0
         for command in self.commands:
+            start_x, start_y = x, y
             x += command.dx
             y += command.dy
-            if command.kind is not Kind.STITCH:
+            if not _is_sewn(command):
                 continue
-            if not found:
-                minx = maxx = x
-                miny = maxy = y
-                found = True
-            else:
-                minx = min(minx, x)
-                maxx = max(maxx, x)
-                miny = min(miny, y)
-                maxy = max(maxy, y)
+            for px, py in ((start_x, start_y), (x, y)):
+                if not found:
+                    minx = maxx = px
+                    miny = maxy = py
+                    found = True
+                else:
+                    minx = min(minx, px)
+                    maxx = max(maxx, px)
+                    miny = min(miny, py)
+                    maxy = max(maxy, py)
         if not found:
             return None
         return minx, miny, maxx, maxy
+
+
+def _is_sewn(command: Command) -> bool:
+    if not (command.dx or command.dy):
+        return False
+    return command.kind is Kind.STITCH or command.sew
 
 
 class DesignError(Exception):

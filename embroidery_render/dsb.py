@@ -90,7 +90,7 @@ def _decode_body(body: bytes, pattern: Pattern) -> list[Command]:
             commands.append(Command(Kind.END, 0, 0))
     if unknown:
         pattern.warnings.append(f"跳过了 {unknown} 条无法识别的 DSB 控制码。")
-    if not any(command.kind is Kind.STITCH for command in commands):
+    if not any(command.kind is Kind.STITCH or command.sew for command in commands):
         pattern.warnings.append("花样里没有缝线针迹。")
     return commands
 
@@ -101,20 +101,23 @@ def _classify(control: int, dx: int, dy: int) -> Command | None:
         return Command(Kind.STITCH, dx, dy)
     if low == 1:
         return Command(Kind.JUMP, dx, dy)
+    # Needles 8–15 are 0xF0–0xF7, and those bytes also have bit 0x10 set.
+    # That bit means end-of-file only after the needle range is ruled out.
+    # 0xF8 is the end record.
+    if 0xE9 <= control < 0xF8:
+        return Command(Kind.NEEDLE, dx, dy, needle=control - 0xE8)
     if control == 0xF8 or control & 0x10:
         return Command(Kind.END, dx, dy)
     if control == 0xE7:
         return Command(Kind.TRIM, dx, dy)
     if control == 0xE8:
         return Command(Kind.COLOR, dx, dy)
-    if 0xE9 <= control < 0xF8:
-        return Command(Kind.NEEDLE, dx, dy, needle=control - 0xE8)
     # Chinese binary variant: bit 3 is a color change, bit 1 is a trim.
     # A non-zero move on those records is sewn, then the flag applies.
     if control & 0x08:
         needle = control & 0x07
         kind = Kind.NEEDLE if needle else Kind.COLOR
-        return Command(kind, dx, dy, needle=needle or None)
+        return Command(kind, dx, dy, needle=needle or None, sew=bool(dx or dy))
     if control & 0x02:
         return Command(Kind.STITCH, dx, dy) if (dx or dy) else Command(Kind.TRIM, dx, dy)
     return None
