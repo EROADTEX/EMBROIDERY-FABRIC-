@@ -233,6 +233,38 @@ class RenderTests(unittest.TestCase):
             white_mean = np.asarray(Image.open(white).convert("L")).mean()
         self.assertLess(black_mean, white_mean - 80)
 
+    def test_matte_finish_has_no_satin_glint_and_ground_can_be_set(self):
+        pattern = Pattern(
+            name="LINE",
+            commands=[
+                Command(Kind.JUMP, -80, 0),
+                Command(Kind.STITCH, 160, 0),
+                Command(Kind.END),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            satin_path = os.path.join(directory, "satin.png")
+            matte_path = os.path.join(directory, "matte.png")
+            render_pattern(pattern, "白色棉布", satin_path, threads="#CC2030", size=280, seed=2, finish="satin")
+            render_pattern(
+                pattern,
+                "白色棉布",
+                matte_path,
+                threads="#CC2030",
+                size=280,
+                seed=2,
+                finish="matte",
+                ground=(20, 90, 40),
+            )
+            satin = np.asarray(Image.open(satin_path).convert("RGB"))
+            matte = np.asarray(Image.open(matte_path).convert("RGB"))
+        thread = satin[:, :, 0] > satin[:, :, 1] + 20
+        self.assertGreater(int(thread.sum()), 10)
+        # The satin streak lifts green and blue toward white. Matte thread stays red.
+        self.assertGreater(int(satin[:, :, 1][thread].max()), int(matte[:, :, 1][thread].max()) + 8)
+        corner = matte[:10, :10].mean(axis=(0, 1))
+        self.assertGreater(corner[1], corner[0] + 15)
+
     def test_sample_preview_runs(self):
         pattern = camellia_pattern()
         with tempfile.TemporaryDirectory() as directory:

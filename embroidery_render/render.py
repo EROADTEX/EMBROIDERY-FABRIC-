@@ -66,9 +66,20 @@ def render_file(
     threads: str | list[tuple[int, int, int]] | None = None,
     size: int = 1400,
     seed: int = 1,
+    ground: tuple[int, int, int] | None = None,
+    finish: str = "satin",
 ) -> RenderInfo:
     pattern = load_design(design_path)
-    return render_pattern(pattern, fabric_text, output_path, threads=threads, size=size, seed=seed)
+    return render_pattern(
+        pattern,
+        fabric_text,
+        output_path,
+        threads=threads,
+        size=size,
+        seed=seed,
+        ground=ground,
+        finish=finish,
+    )
 
 
 def render_pattern(
@@ -78,13 +89,23 @@ def render_pattern(
     threads: str | list[tuple[int, int, int]] | None = None,
     size: int = 1400,
     seed: int = 1,
+    ground: tuple[int, int, int] | None = None,
+    finish: str = "satin",
 ) -> RenderInfo:
     if size < 128 or size > 2048:
         raise DesignError("输出图片长边请在 128 到 2048 像素之间。")
+    if finish not in ("satin", "matte"):
+        raise DesignError("线的光泽只能是 satin 或 matte。")
     fabric, described = parse_fabric(fabric_text)
+    if ground is not None:
+        fabric.color = tuple(int(channel) for channel in ground)
+        fabric.color_name = "指定色"
+        fabric.notes = [note for note in fabric.notes if "米白" not in note]
     override = _coerce_threads(threads)
     palette, thread_text = _palette(pattern, override, described)
-    image, stitch_count = _render(pattern, fabric, palette, size, seed)
+    if finish == "matte":
+        thread_text = "哑光线。" + thread_text
+    image, stitch_count = _render(pattern, fabric, palette, size, seed, finish)
     os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
     _save_png(image, output_path)
     return RenderInfo(
@@ -104,6 +125,7 @@ def _render(
     palette: list[np.ndarray],
     size: int,
     seed: int,
+    finish: str = "satin",
 ) -> tuple[np.ndarray, int]:
     segments = _segments(pattern)
     origin_x, origin_y, px_per_mm, width, height = _frame(pattern, size)
@@ -111,7 +133,7 @@ def _render(
     cloth = _fabric_image(fabric, width, height, px_per_mm, origin_x, origin_y, rng)
     if not segments:
         return _finish(cloth, rng), 0
-    _paint_threads(cloth, segments, palette, px_per_mm, origin_x, origin_y)
+    _paint_threads(cloth, segments, palette, px_per_mm, origin_x, origin_y, finish)
     return _finish(cloth, rng), len(segments)
 
 
@@ -269,7 +291,7 @@ def _light_cloth(albedo, normal, fabric: Fabric, height: int, width: int) -> np.
     return albedo * diffuse + specular[:, :, None] * np.array([1.0, 0.985, 0.94], dtype=np.float32)
 
 
-def _paint_threads(cloth, segments, palette, px_per_mm, origin_x, origin_y) -> None:
+def _paint_threads(cloth, segments, palette, px_per_mm, origin_x, origin_y, finish: str = "satin") -> None:
     height, width, _ = cloth.shape
     thread_rgb = np.zeros_like(cloth)
     thread_a = np.zeros((height, width), dtype=np.float32)
@@ -280,14 +302,29 @@ def _paint_threads(cloth, segments, palette, px_per_mm, origin_x, origin_y) -> N
     for x0, y0, x1, y1, color_index in segments:
         ax, ay = _to_px(x0, y0, origin_x, origin_y, px_per_mm)
         bx, by = _to_px(x1, y1, origin_x, origin_y, px_per_mm)
-        _stamp(thread_rgb, thread_a, shadow, ax, ay, bx, by, radius, offset, palette[color_index % len(palette)], px_per_mm)
-    cloth *= (1.0 - np.clip(shadow, 0.0, 1.0) * 0.48)[:, :, None]
+        _stamp(
+            thread_rgb,
+            thread_a,
+            shadow,
+            ax,
+            ay,
+            bx,
+            by,
+            radius,
+            offset,
+            palette[color_index % len(palette)],
+            px_per_mm,
+            finish,
+        )
+    # Matte cotton sits in the cloth. Satin thread throws a harder shadow.
+    shadow_strength = 0.30 if finish == "matte" else 0.48
+    cloth *= (1.0 - np.clip(shadow, 0.0, 1.0) * shadow_strength)[:, :, None]
     alpha = np.clip(thread_a, 0.0, 1.0)[:, :, None]
     cloth *= 1.0 - alpha
     cloth += thread_rgb * alpha
 
 
-def _stamp(thread_rgb, thread_a, shadow, ax, ay, bx, by, radius, offset, color, px_per_mm) -> None:
+def _stamp(thread_rgb, thread_a, shadow, ax, ay, bx, by, radius, offset, color, px_per_mm, finish: str = "satin") -> None:
     height, width, _ = thread_rgb.shape
     pad = radius * 2.4 + 2.0
     min_x = int(np.floor(min(ax, bx) - pad))
@@ -339,12 +376,19 @@ def _stamp(thread_rgb, thread_a, shadow, ax, ay, bx, by, radius, offset, color, 
     ndoth = np.clip(nx * half[0] + ny * half[1] + nz * half[2], 0.0, 1.0)
     along_mm = along / px_per_mm
     ply = np.sin(along_mm * 7.5)
-    # Body stays a straight cylinder. The twist is only a narrow highlight.
-    fiber = 0.97 + 0.03 * (0.5 + 0.5 * np.sin(along_mm * 22.0))
-    diffuse = (0.2 + 0.84 * ndotl)[:, :, None] * color * fiber[:, :, None]
-    drift = ply * radius * 0.1
-    streak = np.exp(-((signed - drift) ** 2) / (2.0 * (radius * 0.15) ** 2))
-    specular = streak * ndotl * 0.38 + np.power(ndoth, 36.0) * ndotl * 0.12
+    if finish == "matte":
+        # Cotton matte thread: fibrous, flat, no satin streak.
+        fiber = 0.90 + 0.10 * (0.5 + 0.5 * np.sin(along_mm * 17.0 + signed * 0.8))
+        diffuse = (0.64 + 0.36 * ndotl)[:, :, None] * color * fiber[:, :, None]
+        broad = np.exp(-(signed * signed) / (2.0 * (radius * 0.62) ** 2))
+        specular = broad * ndotl * 0.03
+    else:
+        # Body stays a straight cylinder. The twist is only a narrow highlight.
+        fiber = 0.97 + 0.03 * (0.5 + 0.5 * np.sin(along_mm * 22.0))
+        diffuse = (0.2 + 0.84 * ndotl)[:, :, None] * color * fiber[:, :, None]
+        drift = ply * radius * 0.1
+        streak = np.exp(-((signed - drift) ** 2) / (2.0 * (radius * 0.15) ** 2))
+        specular = streak * ndotl * 0.38 + np.power(ndoth, 36.0) * ndotl * 0.12
     lit = diffuse * np.array([1.0, 0.99, 0.96], dtype=np.float32) + specular[:, :, None] * np.array(
         [1.0, 0.985, 0.94], dtype=np.float32
     )
